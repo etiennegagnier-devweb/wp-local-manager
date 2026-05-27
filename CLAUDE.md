@@ -24,6 +24,7 @@ wp-local-manager/
 │   ├── sync-site.sh        # Rsync wp-content from remote; optional DB pull
 │   ├── stop-site.sh        # ddev stop and remove from ACTIVE_SITES
 │   ├── reimport-db.sh      # Force reimport db.sql with search-replace
+│   ├── export-db.sh        # Export DB from DDEV to a SQL file
 │   └── push-site.sh        # Push local changes to staging only (never prod)
 └── ui/
     ├── server.js           # Express backend + WebSocket server (466 lines)
@@ -79,6 +80,7 @@ Sites are defined in one or more JSON files (default: `sites.json`). See `sites.
   "table_prefix": "wp_",
   "git_remote": "git@github.com:org/theme.git",  // Optional: theme is managed via git
   "theme_folder": "client-alpha-theme",           // Excluded from rsync if git_remote set
+  "git_branch": "",                               // Optional: branch for theme repo; empty = remote default
   "r2_offload": false,           // true = skip uploads/ in rsync
   "host": {
     "provider": "whc|generic",
@@ -155,6 +157,14 @@ Open `http://localhost:3000` (or `UI_PORT`).
 The UI's "Dev Tools" section exposes DDEV snapshot management. Scripts call:
 - `ddev snapshot` — create
 - `ddev snapshot restore <name>` — restore
+
+### Exporting DB manually
+
+```bash
+./scripts/export-db.sh <slug> /tmp/<slug>-export.sql
+```
+
+Exports the database from the site's DDEV container into the given SQL file path.
 
 ### Reimporting DB manually
 

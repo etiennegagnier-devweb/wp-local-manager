@@ -66,6 +66,7 @@ SSH_PORT=$(get_field '.host.ssh_port // 22')
 SITE_PATH=$(get_field '.host.site_path')
 GIT_REMOTE=$(get_field '.git_remote // empty')
 THEME_FOLDER=$(get_field '.theme_folder // empty')
+GIT_BRANCH=$(get_field '.git_branch // empty')
 R2_OFFLOAD=$(get_field '.r2_offload // false')
 PROXY_UPLOADS=$(get_field '.proxy_uploads // false')
 
@@ -141,14 +142,24 @@ if [[ -n "$GIT_REMOTE" && -n "$THEME_FOLDER" ]]; then
 
   if [[ -d "$THEME_DIR/.git" ]]; then
     echo "    🌿 Pulling theme from git..."
-    git -C "$THEME_DIR" pull origin master --ff-only 2>/dev/null || \
-    git -C "$THEME_DIR" pull origin main --ff-only 2>/dev/null || \
-    echo "    ⚠️  Git pull skipped (local changes or conflict)"
+    if [[ -n "$GIT_BRANCH" ]]; then
+      git -C "$THEME_DIR" fetch origin "$GIT_BRANCH" 2>/dev/null || true
+      git -C "$THEME_DIR" checkout "$GIT_BRANCH" 2>/dev/null || true
+      git -C "$THEME_DIR" pull origin "$GIT_BRANCH" --ff-only 2>/dev/null || \
+      echo "    ⚠️  Git pull skipped (local changes or conflict)"
+    else
+      git -C "$THEME_DIR" pull --ff-only 2>/dev/null || \
+      echo "    ⚠️  Git pull skipped (local changes or conflict)"
+    fi
   else
     echo "    🌿 Cloning theme from git..."
     rm -rf "$THEME_DIR"
     mkdir -p "$SITE_DIR/wp-content/themes"
-    git clone "$GIT_REMOTE" "$THEME_DIR"
+    if [[ -n "$GIT_BRANCH" ]]; then
+      git clone --branch "$GIT_BRANCH" --single-branch "$GIT_REMOTE" "$THEME_DIR"
+    else
+      git clone "$GIT_REMOTE" "$THEME_DIR"
+    fi
   fi
 fi
 
@@ -158,12 +169,35 @@ fi
 if [[ "$PULL_DB" == "true" ]]; then
   echo "    🗄️  Exporting remote database..."
 
-  DB_NAME_REMOTE=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
-    "grep DB_NAME $SITE_PATH/wp-config.php | grep -oP \"', '\\K[^']+\"")
-  DB_USER_REMOTE=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
-    "grep DB_USER $SITE_PATH/wp-config.php | grep -oP \"', '\\K[^']+\"")
-  DB_PASS_REMOTE=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
-    "grep DB_PASSWORD $SITE_PATH/wp-config.php | grep -oP \"', '\\K[^']+\"")
+  remote_wp_config_const() {
+    local const="$1"
+
+    # Prefer WP-CLI when available: it correctly resolves variable-based configs.
+    local via_wp
+    via_wp=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
+      "command -v wp >/dev/null 2>&1 && wp --path='$SITE_PATH' config get '$const' --type=constant --allow-root --quiet 2>/dev/null || true" \
+      | tr -d '\r' || true)
+    if [[ -n "$via_wp" ]]; then
+      echo "$via_wp"
+      return 0
+    fi
+
+    # Fallback for classic wp-config.php with literal defines.
+    $SSH_CMD "$SSH_USER@$SSH_HOST" \
+      "grep -E \"define\\(\\s*['\\\"]$const['\\\"]\" '$SITE_PATH/wp-config.php' 2>/dev/null | grep -oP \"define\\(\\s*['\\\"]$const['\\\"],\\s*['\\\"]\\K[^'\\\"]+\"" \
+      | head -n 1 | tr -d '\r' || true
+  }
+
+  DB_NAME_REMOTE="$(remote_wp_config_const DB_NAME)"
+  DB_USER_REMOTE="$(remote_wp_config_const DB_USER)"
+  DB_PASS_REMOTE="$(remote_wp_config_const DB_PASSWORD)"
+
+  if [[ -z "$DB_NAME_REMOTE" || -z "$DB_USER_REMOTE" ]]; then
+    echo "❌  Could not resolve remote DB credentials from wp-config.php" >&2
+    echo "    Tried WP-CLI and literal define() parsing." >&2
+    echo "    Site: $SSH_USER@$SSH_HOST:$SITE_PATH" >&2
+    exit 1
+  fi
 
   $SSH_CMD "$SSH_USER@$SSH_HOST" \
     "mysqldump -u '$DB_USER_REMOTE' -p'$DB_PASS_REMOTE' '$DB_NAME_REMOTE' 2>/dev/null" \

@@ -72,6 +72,7 @@ PROD_PATH=$(get_field '.host.site_path // empty')
 GIT_REMOTE=$(get_field '.git_remote // empty')
 THEME_FOLDER=$(get_field '.theme_folder // empty')
 R2_OFFLOAD=$(get_field '.r2_offload // false')
+TABLE_PREFIX_CONFIGURED=$(get_field '.table_prefix // empty')
 
 # -------------------------------------------------------
 # Pre-flight safety checks
@@ -187,6 +188,55 @@ if [[ "$PUSH_DB" == "true" ]]; then
   LOCAL_DUMP_REPLACED="$SITE_DIR/$DUMP_FILENAME"
   LOCAL_URL="https://${SITE_SLUG}.ddev.site"
 
+  ensure_table_prefix() {
+    local desired_prefix="$1"
+    local wp_config="$SITE_DIR/wp-config.php"
+    local wp_config_ddev="$SITE_DIR/wp-config-ddev.php"
+
+    if [[ ! -f "$wp_config" ]]; then
+      echo "    ⚠️  wp-config.php not found — cannot set table prefix"
+      return 0
+    fi
+
+    # Ensure DDEV overrides are actually loaded (many stock wp-config.php files don't include wp-config-ddev.php).
+    if ! grep -q "wp-config-ddev.php" "$wp_config" 2>/dev/null; then
+      if grep -qE "require_once[[:space:]]+ABSPATH[[:space:]]*\\.[[:space:]]*'wp-settings\\.php'" "$wp_config"; then
+        sed -i -E "/require_once[[:space:]]+ABSPATH[[:space:]]*\\.[[:space:]]*'wp-settings\\.php'/i\\\n// Load DDEV overrides (WP_HOME/WP_SITEURL, DB host, etc.) when running inside DDEV.\\\nif ( getenv( 'IS_DDEV_PROJECT' ) === 'true' && file_exists( __DIR__ . '/wp-config-ddev.php' ) ) {\\\n\\trequire_once __DIR__ . '/wp-config-ddev.php';\\\n}\\\n" "$wp_config"
+      fi
+    fi
+
+    if [[ -z "$desired_prefix" ]]; then
+      local options_table
+      options_table="$(cd "$SITE_DIR" && ddev mysql -N -e "SHOW TABLES LIKE '%\\_options';" 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+      if [[ -n "$options_table" && "$options_table" == *"options" ]]; then
+        desired_prefix="${options_table%options}"
+      fi
+    fi
+
+    if [[ -z "$desired_prefix" ]]; then
+      echo "    ⚠️  Could not determine table prefix; leaving wp-config.php unchanged"
+      return 0
+    fi
+
+    if grep -qE '^[[:space:]]*\$table_prefix[[:space:]]*=' "$wp_config"; then
+      sed -i -E "s|^[[:space:]]*\\\$table_prefix[[:space:]]*=.*|\\\$table_prefix = '${desired_prefix}';|" "$wp_config"
+    else
+      printf "\n\$table_prefix = '%s';\n" "$desired_prefix" >> "$wp_config"
+    fi
+
+    # DDEV may set a default prefix in wp-config-ddev.php if it runs before wp-config.php is parsed.
+    # Keep it in sync so WP-CLI always sees the correct tables.
+    if [[ -f "$wp_config_ddev" ]]; then
+      if grep -qE '^[[:space:]]*\$table_prefix[[:space:]]*=' "$wp_config_ddev"; then
+        sed -i -E "s|^[[:space:]]*\\\$table_prefix[[:space:]]*=.*|\\\$table_prefix = '${desired_prefix}';|" "$wp_config_ddev"
+      fi
+    fi
+
+    echo "    🔧 Using table prefix: $desired_prefix"
+  }
+
+  ensure_table_prefix "$TABLE_PREFIX_CONFIGURED"
+
   # Export with search-replace baked in via WP-CLI --export flag.
   # Uses a relative filename so WP-CLI writes to /var/www/html/ inside
   # the DDEV container, which maps to $SITE_DIR on the host.
@@ -204,12 +254,35 @@ if [[ "$PUSH_DB" == "true" ]]; then
   fi
 
   # Read remote DB credentials from wp-config.php
-  DB_NAME_REMOTE=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
-    "grep DB_NAME $SITE_PATH/wp-config.php | grep -oP \"', '\K[^']+\"")
-  DB_USER_REMOTE=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
-    "grep DB_USER $SITE_PATH/wp-config.php | grep -oP \"', '\K[^']+\"")
-  DB_PASS_REMOTE=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
-    "grep DB_PASSWORD $SITE_PATH/wp-config.php | grep -oP \"', '\K[^']+\"")
+  remote_wp_config_const() {
+    local const="$1"
+
+    # Prefer WP-CLI when available: it correctly resolves variable-based configs.
+    local via_wp
+    via_wp=$($SSH_CMD "$SSH_USER@$SSH_HOST" \
+      "command -v wp >/dev/null 2>&1 && wp --path='$SITE_PATH' config get '$const' --type=constant --allow-root --quiet 2>/dev/null || true" \
+      | tr -d '\r' || true)
+    if [[ -n "$via_wp" ]]; then
+      echo "$via_wp"
+      return 0
+    fi
+
+    # Fallback for classic wp-config.php with literal defines.
+    $SSH_CMD "$SSH_USER@$SSH_HOST" \
+      "grep -E \"define\\(\\s*['\\\"]$const['\\\"]\" '$SITE_PATH/wp-config.php' 2>/dev/null | grep -oP \"define\\(\\s*['\\\"]$const['\\\"],\\s*['\\\"]\\K[^'\\\"]+\"" \
+      | head -n 1 | tr -d '\r' || true
+  }
+
+  DB_NAME_REMOTE="$(remote_wp_config_const DB_NAME)"
+  DB_USER_REMOTE="$(remote_wp_config_const DB_USER)"
+  DB_PASS_REMOTE="$(remote_wp_config_const DB_PASSWORD)"
+
+  if [[ -z "$DB_NAME_REMOTE" || -z "$DB_USER_REMOTE" ]]; then
+    echo "❌  Could not resolve remote DB credentials from wp-config.php" >&2
+    echo "    Tried WP-CLI and literal define() parsing." >&2
+    echo "    Target: $SSH_USER@$SSH_HOST:$SITE_PATH" >&2
+    exit 1
+  fi
 
   echo "    📤 Uploading dump to staging..."
   scp -P "$SSH_PORT" -i "$SSH_KEY" -o LogLevel=ERROR \

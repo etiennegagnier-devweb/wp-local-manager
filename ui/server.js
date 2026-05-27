@@ -332,12 +332,18 @@ wp_redirect(home_url());
 exit;
 `;
 
-  try {
-    fs.writeFileSync(path.join(siteDir, filename), phpCode);
-    res.json({ url: `https://${slug}.ddev.site/${filename}` });
-  } catch (e) {
-    res.status(500).json({ error: "Failed to create login file" });
-  }
+  const encoded = Buffer.from(phpCode).toString("base64");
+  const child = spawn("bash", ["-c",
+    `cd "${siteDir}" && ddev exec bash -c "echo ${encoded} | base64 -d > /var/www/html/${filename}"`
+  ]);
+
+  child.on("close", (code) => {
+    if (code === 0) {
+      res.json({ url: `https://${slug}.ddev.site/${filename}` });
+    } else {
+      res.status(500).json({ error: "Failed to create login file" });
+    }
+  });
 });
 
 
@@ -358,6 +364,65 @@ app.get("/api/sites/:slug/snapshots", (req, res) => {
     } catch {
       res.json({ snapshots: [] });
     }
+  });
+});
+
+// -------------------------------------------------------
+// REST API — Export DB
+// -------------------------------------------------------
+
+app.post("/api/sites/:slug/export-db", (req, res) => {
+  const { slug } = req.params;
+  const site = getSite(slug);
+  if (!site) return res.status(404).json({ error: "Site not found" });
+
+  const siteDir = path.join(SITES_PATH, slug);
+  if (!fs.existsSync(path.join(siteDir, ".ddev", "config.yaml"))) {
+    return res.status(400).json({ error: "DDEV not set up" });
+  }
+
+  const replacements = Array.isArray(req.body?.replacements) ? req.body.replacements : [];
+  const rawPath = path.join(siteDir, "db-export-raw.sql");
+
+  const child = spawn("bash", [`${SCRIPTS_PATH}/export-db.sh`, slug, rawPath], {
+    env: { ...process.env },
+    cwd: path.join(__dirname, ".."),
+  });
+
+  let stderr = "";
+  child.stderr.on("data", (d) => {
+    stderr += d.toString();
+  });
+
+  child.on("close", (code) => {
+    if (code !== 0) {
+      const msg = stderr.trim() || "Export failed";
+      return res.status(500).json({ error: msg });
+    }
+
+    if (!fs.existsSync(rawPath)) {
+      return res.status(500).json({ error: "Export did not produce a dump file" });
+    }
+
+    fs.readFile(rawPath, (err, buf) => {
+      if (err) {
+        return res.status(500).json({ error: "Failed to read dump file" });
+      }
+
+      let content = buf.toString("utf8");
+      for (const pair of replacements) {
+        if (!pair || typeof pair.search !== "string") continue;
+        const search = pair.search;
+        const replace = typeof pair.replace === "string" ? pair.replace : "";
+        if (!search) continue;
+        content = content.split(search).join(replace);
+      }
+
+      const ts = new Date().toISOString().replace(/[:.]/g, "-");
+      res.setHeader("Content-Type", "application/sql");
+      res.setHeader("Content-Disposition", `attachment; filename="${slug}-export-${ts}.sql"`);
+      res.send(content);
+    });
   });
 });
 

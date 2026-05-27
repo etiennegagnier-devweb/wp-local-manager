@@ -648,6 +648,33 @@
     .modal-body { font-size: 13px; color: var(--text2); line-height: 1.6; margin-bottom: 22px; }
     .modal-foot { display: flex; gap: 8px; justify-content: flex-end; }
 
+    .pair-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .pair-row .field { margin-bottom: 0; }
+    .pair-remove {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: 1px solid var(--border2);
+      background: var(--surface2);
+      color: var(--text3);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      padding: 0;
+    }
+    .pair-remove:hover {
+      background: var(--border);
+      color: var(--text);
+    }
+
     /* ── Divider ────────────────────────────────────── */
     .divider { height: 1px; background: var(--border); margin: 20px 0; }
 
@@ -922,6 +949,26 @@
   </div>
 </div>
 
+<div id="export-db-overlay" class="overlay" style="display:none">
+  <div class="modal modal-wide">
+    <div class="modal-title">Export database</div>
+    <div class="modal-body" style="margin-bottom:16px;">
+      This will export a copy of the database for the selected site.
+      Any search/replace pairs below are applied <strong>only</strong> to the exported file, not to the live database.
+    </div>
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--text3);margin-bottom:6px;">Search &amp; replace (optional)</div>
+    <div id="export-db-pairs"></div>
+    <button class="btn btn-ghost btn-sm" style="margin-top:6px;margin-bottom:16px;" onclick="addExportPair()">+ Add pair</button>
+    <div style="font-size:11.5px;color:var(--text3);margin-bottom:18px;">
+      Tip: leave all fields empty to export without modifications.
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="closeExportDbModal()">Cancel</button>
+      <button class="btn" onclick="submitExportDb()">Export</button>
+    </div>
+  </div>
+</div>
+
 <script>
 let sites = [];
 let workspaces = [];
@@ -935,6 +982,7 @@ function wsColor(name) {
 let ws;
 let logCollapsed = false;
 let theme = localStorage.getItem("wplm-theme") || "dark";
+let currentExportSlug = null;
 
 // ── Theme ──────────────────────────────────────────────
 function applyTheme(t) {
@@ -1281,7 +1329,7 @@ function renderDetail(slug) {
       <div class="sync-card" style="gap:12px;flex-wrap:wrap;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <a href="https://${slug}.ddev.site:8026" target="_blank" class="btn btn-ghost btn-sm">📬 Mailpit</a>
-
+          <button class="btn btn-ghost btn-sm" onclick="openExportDbModal('${slug}')">⬇ Export DB</button>
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-left:auto;">
           <button class="btn btn-ghost btn-sm" onclick="takeSnapshot('${slug}')">📸 Save snapshot</button>
@@ -1374,6 +1422,12 @@ function renderDetail(slug) {
               <input type="text" value="${s.theme_folder || ""}"
                 placeholder="client-theme"
                 onblur="updateSite('${slug}', 'theme_folder', this.value)" />
+            </div>
+            <div class="field">
+              <label>Git Branch</label>
+              <input type="text" value="${s.git_branch || ""}"
+                placeholder="main"
+                onblur="updateSite('${slug}', 'git_branch', this.value)" />
             </div>
             <div class="toggle-row">
               <span>R2 Uploads Offload</span>
@@ -1619,6 +1673,106 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
+function openExportDbModal(slug) {
+  currentExportSlug = slug;
+  const container = document.getElementById("export-db-pairs");
+  container.innerHTML = "";
+  addExportPair(); // start with one empty row
+  document.getElementById("export-db-overlay").style.display = "flex";
+}
+
+function closeExportDbModal() {
+  document.getElementById("export-db-overlay").style.display = "none";
+  currentExportSlug = null;
+}
+
+function addExportPair() {
+  const container = document.getElementById("export-db-pairs");
+  const row = document.createElement("div");
+  row.className = "pair-row";
+  row.innerHTML = `
+    <div class="field">
+      <label>Search</label>
+      <input type="text" class="export-search" placeholder="e.g. https://example.com" />
+    </div>
+    <div class="field">
+      <label>Replace</label>
+      <input type="text" class="export-replace" placeholder="e.g. https://staging.example.com" />
+    </div>
+    <button type="button" class="pair-remove" title="Remove pair" onclick="removeExportPair(this)">×</button>
+  `;
+  container.appendChild(row);
+}
+
+function removeExportPair(btn) {
+  const row = btn.closest(".pair-row");
+  if (!row) return;
+  const container = document.getElementById("export-db-pairs");
+  container.removeChild(row);
+  if (!container.children.length) addExportPair();
+}
+
+async function submitExportDb() {
+  if (!currentExportSlug) return;
+  const slug = currentExportSlug;
+  const container = document.getElementById("export-db-pairs");
+  const rows = Array.from(container.querySelectorAll(".pair-row"));
+  const replacements = rows.map(row => {
+    const search = row.querySelector(".export-search")?.value || "";
+    const replace = row.querySelector(".export-replace")?.value || "";
+    return { search, replace };
+  }).filter(p => p.search.trim() !== "");
+
+  closeExportDbModal();
+  await startDbExport(slug, replacements);
+}
+
+async function startDbExport(slug, replacements) {
+  appendLog(`\n▶ Exporting DB: ${slug}\n`);
+  try {
+    const response = await fetch(`/api/sites/${slug}/export-db`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ replacements }),
+    });
+
+    const contentType = response.headers.get("Content-Type") || "";
+
+    if (!response.ok) {
+      let message = `${response.status} ${response.statusText}`;
+      if (contentType.includes("application/json")) {
+        try {
+          const data = await response.json();
+          if (data && data.error) message = data.error;
+        } catch {}
+      }
+      appendLog(`\n❌ DB export failed: ${message}\n`);
+      return;
+    }
+
+    if (contentType.includes("application/json")) {
+      const data = await response.json();
+      appendLog(`\n❌ DB export failed: ${data.error || "Unexpected JSON response"}\n`);
+      return;
+    }
+
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    a.href = url;
+    a.download = `${slug}-export-${ts}.sql`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.URL.revokeObjectURL(url);
+
+    appendLog(`\n✅ DB export finished: ${slug}\n`);
+  } catch (e) {
+    appendLog(`\n❌ DB export failed: ${e.message || e}\n`);
+  }
+}
+
 async function submitAddSite() {
   const slug = document.getElementById("add-slug").value.trim();
   if (!slug) { document.getElementById("add-slug").focus(); return; }
@@ -1639,7 +1793,7 @@ async function submitAddSite() {
   const result = await api("POST", "/sites", {
     slug, label, domain,
     php_version: php, wp_version: wp, table_prefix: prefix,
-    git_remote: "", theme_folder: "", r2_offload: false, proxy_uploads: false, notes: "",
+    git_remote: "", theme_folder: "", git_branch: "", r2_offload: false, proxy_uploads: false, notes: "",
     host: { provider, ssh_user: sshUser, ssh_host: sshHost, ssh_port: sshPort, site_path: sitePath },
     ...(targetFile ? { _file: targetFile } : {})
   });

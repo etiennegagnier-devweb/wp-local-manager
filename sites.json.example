@@ -8,6 +8,7 @@
     "table_prefix": "wp_",
     "git_remote": "git@github.com:agency/client-alpha-theme.git",
     "theme_folder": "client-alpha-theme",
+    "git_branch": "",
     "r2_offload": false,
     "proxy_uploads": false,
     "notes": "Main contact: Jane Doe · jane@clientalpha.com\nHosted on WHC, cPanel account: clientalpha",

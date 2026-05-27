@@ -47,6 +47,7 @@ get_field() {
 }
 
 DOMAIN=$(get_field '.domain')
+TABLE_PREFIX_CONFIGURED=$(get_field '.table_prefix // empty')
 
 if [[ ! -f "$DB_FILE" ]]; then
   echo "❌  No db.sql found for '$SITE_SLUG'"
@@ -57,6 +58,55 @@ fi
 echo "🗄️  Reimporting DB for: $SITE_SLUG"
 
 (cd "$SITE_DIR" && ddev import-db --file="$DB_FILE")
+
+ensure_table_prefix() {
+  local desired_prefix="$1"
+  local wp_config="$SITE_DIR/wp-config.php"
+  local wp_config_ddev="$SITE_DIR/wp-config-ddev.php"
+
+  if [[ ! -f "$wp_config" ]]; then
+    echo "    ⚠️  wp-config.php not found — cannot set table prefix"
+    return 0
+  fi
+
+  # Ensure DDEV overrides are actually loaded (many stock wp-config.php files don't include wp-config-ddev.php).
+  if ! grep -q "wp-config-ddev.php" "$wp_config" 2>/dev/null; then
+    if grep -qE "require_once[[:space:]]+ABSPATH[[:space:]]*\\.[[:space:]]*'wp-settings\\.php'" "$wp_config"; then
+      sed -i -E "/require_once[[:space:]]+ABSPATH[[:space:]]*\\.[[:space:]]*'wp-settings\\.php'/i\\\n// Load DDEV overrides (WP_HOME/WP_SITEURL, DB host, etc.) when running inside DDEV.\\\nif ( getenv( 'IS_DDEV_PROJECT' ) === 'true' && file_exists( __DIR__ . '/wp-config-ddev.php' ) ) {\\\n\\trequire_once __DIR__ . '/wp-config-ddev.php';\\\n}\\\n" "$wp_config"
+    fi
+  fi
+
+  if [[ -z "$desired_prefix" ]]; then
+    local options_table
+    options_table="$(cd "$SITE_DIR" && ddev mysql -N -e "SHOW TABLES LIKE '%\\_options';" 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+    if [[ -n "$options_table" && "$options_table" == *"options" ]]; then
+      desired_prefix="${options_table%options}"
+    fi
+  fi
+
+  if [[ -z "$desired_prefix" ]]; then
+    echo "    ⚠️  Could not determine table prefix; leaving wp-config.php unchanged"
+    return 0
+  fi
+
+  if grep -qE '^[[:space:]]*\$table_prefix[[:space:]]*=' "$wp_config"; then
+    sed -i -E "s|^[[:space:]]*\\\$table_prefix[[:space:]]*=.*|\\\$table_prefix = '${desired_prefix}';|" "$wp_config"
+  else
+    printf "\n\$table_prefix = '%s';\n" "$desired_prefix" >> "$wp_config"
+  fi
+
+  # DDEV may set a default prefix in wp-config-ddev.php if it runs before wp-config.php is parsed.
+  # Keep it in sync so WP-CLI always sees the correct tables.
+  if [[ -f "$wp_config_ddev" ]]; then
+    if grep -qE '^[[:space:]]*\$table_prefix[[:space:]]*=' "$wp_config_ddev"; then
+      sed -i -E "s|^[[:space:]]*\\\$table_prefix[[:space:]]*=.*|\\\$table_prefix = '${desired_prefix}';|" "$wp_config_ddev"
+    fi
+  fi
+
+  echo "    🔧 Using table prefix: $desired_prefix"
+}
+
+ensure_table_prefix "$TABLE_PREFIX_CONFIGURED"
 
 echo "🔍  Search-replace URLs..."
 (cd "$SITE_DIR" && ddev exec wp search-replace \
