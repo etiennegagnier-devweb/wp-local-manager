@@ -25,6 +25,7 @@ wp-local-manager/
 │   ├── stop-site.sh        # ddev stop and remove from ACTIVE_SITES
 │   ├── reimport-db.sh      # Force reimport db.sql with search-replace
 │   ├── export-db.sh        # Export DB from DDEV to a SQL file
+│   ├── uploads-proxy.sh    # Write/remove the on-demand uploads proxy nginx config
 │   └── push-site.sh        # Push local changes to staging only (never prod)
 └── ui/
     ├── server.js           # Express backend + WebSocket server (466 lines)
@@ -82,6 +83,7 @@ Sites are defined in one or more JSON files (default: `sites.json`). See `sites.
   "theme_folder": "client-alpha-theme",           // Excluded from rsync if git_remote set
   "git_branch": "",                               // Optional: branch for theme repo; empty = remote default
   "r2_offload": false,           // true = skip uploads/ in rsync
+  "proxy_uploads": false,        // true = skip uploads/ and serve media from production on demand
   "host": {
     "provider": "whc|generic",
     "ssh_user": "root",
@@ -173,6 +175,39 @@ Exports the database from the site's DDEV container into the given SQL file path
 ```
 
 Requires `db.sql` to already exist in the site folder (created by `sync-site.sh --db`).
+
+### Serving uploads from production (no media download)
+
+Large media libraries dominate clone time — a site with thousands of attachments
+can add several GB to a sync. Setting `proxy_uploads: true` skips `uploads/`
+entirely and lets nginx fetch each file from production on demand:
+
+```bash
+./scripts/uploads-proxy.sh <slug>            # write/remove the config only
+./scripts/uploads-proxy.sh <slug> --restart  # and restart DDEV to apply it
+```
+
+The script writes `.ddev/nginx/uploads-proxy.conf`, which DDEV includes into its
+generated server block. Local files win: `try_files` checks disk first, so media
+uploaded locally is served normally and only missing files reach production.
+
+`setup-site.sh` calls this script, and toggling the flag in the UI applies it
+immediately (skipped while another script is running, since only one process runs
+at a time). Editing `proxy_uploads` in the JSON by hand does **not** apply it —
+run the script, or the site will 404 its media.
+
+Constraints worth knowing:
+
+- The `location ^~ /wp-content/uploads/` prefix match is deliberate. A regex
+  location would lose to DDEV's generated `\.(jpg|png|...)$` block, which appears
+  earlier in the config, and every image would redirect through `index.php`.
+- Production must be reachable and public. Sites behind HTTP auth or strict bot
+  rules will not proxy.
+- Media added on production shows up locally with no re-sync. Local `uploads/`
+  contents go stale but are never deleted.
+- Missing images cache as redirects in the browser. After enabling the proxy on a
+  site whose media was already broken, verify in a private window rather than a
+  normal reload.
 
 ---
 
@@ -310,6 +345,10 @@ When adding new features, test the happy path, the error path (e.g. missing conf
 ### Modifying rsync behaviour
 
 Rsync exclude arrays are built in `sync-site.sh` (pull) and `push-site.sh` (push). Both check `r2_offload` and `git_remote` to conditionally exclude `uploads/` and the theme folder. Keep both scripts in sync when changing exclude logic.
+
+`sync-site.sh` also skips `uploads/` when `proxy_uploads` is set, so the media
+library is served from production instead of downloaded. Excluded paths are
+protected from `--delete`, so skipping `uploads/` never removes local media.
 
 ### Changing the multi-workspace logic
 
