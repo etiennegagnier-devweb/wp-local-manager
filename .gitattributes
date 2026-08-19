@@ -1,0 +1,30 @@
+# Line endings
+#
+# This project runs on WSL2 Linux with DDEV, so LF is correct everywhere.
+# Without this file, an editor or tool that writes LF into a CRLF-stored
+# file turns a one-line edit into a whole-file diff.
+#
+# After changing these rules, run: git add --renormalize .
+
+* text=auto eol=lf
+
+# Bash scripts must never gain CRLF — a \r on the shebang line makes the
+# script unrunnable on Linux. Pinned explicitly rather than relying on the
+# wildcard above.
+*.sh text eol=lf
+
+# Binaries: never convert, never diff as text.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.webp binary
+*.ico  binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.zip binary
+*.gz  binary
+
+# SQL dumps are large and machine-generated; leave their bytes alone.
+*.sql -text
