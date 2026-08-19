@@ -214,8 +214,20 @@ app.put("/api/sites/:slug", (req, res) => {
   const sites = readFile(file);
   const idx = sites.findIndex(s => s.slug === slug);
   const { _workspace, _file, ...updates } = req.body;
+  const proxyWas = !!sites[idx].proxy_uploads;
   sites[idx] = { ...sites[idx], ...updates };
   writeFile(file, sites);
+
+  // Toggling proxy_uploads has to rewrite the site's nginx config to take
+  // effect. Skip while a script is running rather than killing it — the
+  // config is reapplied by setup-site.sh anyway.
+  if (!!sites[idx].proxy_uploads !== proxyWas && !activeProcess) {
+    runScript(
+      [`${SCRIPTS_PATH}/uploads-proxy.sh`, slug, "--restart"],
+      `${sites[idx].proxy_uploads ? "Enabling" : "Disabling"} uploads proxy for ${slug}`
+    );
+  }
+
   res.json({ ok: true, site: withStatus({ ...sites[idx], _workspace: workspaceFromFile(file), _file: file }) });
 });
 
